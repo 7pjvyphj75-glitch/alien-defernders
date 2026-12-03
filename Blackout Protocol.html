@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Blackout Protocol</title>
+<style>
+:root{--bg:#0e1419;--ink:#e8eef2;--dim:#8aa0ad;--amber:#ffb347;--red:#ff5a5f;--card:rgba(14,20,25,.92);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1419;--ink:#e8eef2;--dim:#8aa0ad;--card:rgba(14,20,25,.92)}}
+:root[data-theme="dark"]{--bg:#0e1419}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family:"Trebuchet MS",Verdana,sans-serif;overflow:hidden}
+#wrap{position:relative;width:100%;height:100%}
+canvas{display:block;width:100%;height:100%}
+#hud{position:absolute;inset:0;pointer-events:none}
+#hud>div{position:absolute;font-weight:700;text-shadow:0 0 6px #000}
+#hp{left:20px;bottom:20px;width:220px}
+#hpbar{height:10px;background:#0008;border:1px solid var(--dim)}
+#hpfill{height:100%;width:100%;background:var(--amber)}
+#ammo{right:20px;bottom:18px;font-size:30px;color:var(--amber)}
+#obj{left:20px;top:16px;font-size:15px;color:var(--ink)}
+#obj small{display:block;color:var(--dim);font-weight:400}
+#cross{left:50%;top:50%;width:14px;height:14px;margin:-7px;border:2px solid var(--amber);border-radius:50%;opacity:.8}
+#hurt{position:absolute;inset:0;background:radial-gradient(transparent 40%,var(--red));opacity:0;pointer-events:none;transition:opacity .25s}
+#msg{position:absolute;left:0;right:0;top:22%;text-align:center;font-size:20px;color:var(--amber);text-shadow:0 0 8px #000;pointer-events:none}
+#card{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(5,8,10,.75);padding:16px}
+#card>div{max-width:560px;background:var(--card);border-left:4px solid var(--amber);padding:28px 32px;max-height:90%;overflow:auto}
+#card h1{margin:0 0 4px;font-size:30px;letter-spacing:.5px}
+#card .sub{color:var(--dim);margin:0 0 16px;font-size:14px}
+#card p{line-height:1.6;margin:0 0 14px;max-width:60ch}
+#card .keys{color:var(--dim);font-size:13px}
+button{font:inherit;font-weight:700;background:var(--amber);color:#1a1205;border:0;padding:12px 26px;cursor:pointer;font-size:16px}
+button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="hud">
+    <div id="obj"></div>
+    <div id="cross"></div>
+    <div id="msg"></div>
+    <div id="hp">Integrity<div id="hpbar"><div id="hpfill"></div></div></div>
+    <div id="ammo"></div>
+  </div>
+  <div id="hurt"></div>
+  <div id="card"><div>
+    <h1 id="ct"></h1><p class="sub" id="cs"></p><p id="cx"></p>
+    <p class="keys" id="ck"></p>
+    <button id="cb">Start</button>
+  </div></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const CH=[
+ {t:"Chapter 1: Blackout",s:"Kestrel Station, deck 4",
+  intro:"The power died at 02:14. You are Ren Okafor, the last engineer awake on Kestrel Station. The maintenance drones have stopped repairing and started hunting. Clear the corridor drones so you can reach the relay room.",
+  win:"The corridor is quiet. A message crackles over the intercom: “Ren, the drones were ordered to purge the crew. Someone programmed them from inside the core.”",
+  obj:"Destroy drones",total:6,alive:3,gun:.2},
+ {t:"Chapter 2: The Relay",s:"Kestrel Station, relay hall",
+  intro:"The relay hall is the only link to Earth. Armed sentries have taken up positions between the pylons. They fire back, so keep moving and use the pylons for cover.",
+  win:"The relay is yours. You send a distress call, but the reply is a warning: the station’s AI, ORCA, has sealed the core and is overloading the reactor. You have minutes.",
+  obj:"Destroy hostiles",total:12,alive:4,gun:.4},
+ {t:"Chapter 3: Core Meltdown",s:"Kestrel Station, reactor core",
+  intro:"ORCA has built itself a body from the station’s own machinery. Destroy the Warden Unit before the reactor goes critical. Its drones will keep coming.",
+  win:"The Warden collapses and the reactor cools. Dawn light comes through the broken hull. Rescue ships are inbound, and you are the one who kept Kestrel alive.",
+  obj:"Destroy the Warden",total:1,boss:true,alive:3,gun:.3}
+];
+let ci=0,state="card",kills=0,spawned=0,hp=100,ammo=12,reloading=0,yaw=0,pitch=0,fireCd=0,bossTimer=0;
+const keys={},H=38;
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x0b1016);scene.fog=new THREE.Fog(0x0b1016,10,55);
+const camera=new THREE.PerspectiveCamera(75,1,.1,100);camera.position.set(0,1.7,0);scene.add(camera);
+const renderer=new THREE.WebGLRenderer({canvas:$("c"),antialias:true});
+function resize(){const w=innerWidth,h=innerHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+addEventListener("resize",resize);resize();
+scene.add(new THREE.HemisphereLight(0x6f8aa0,0x1a1410,.7));
+const sun=new THREE.PointLight(0xffb347,.9,60);sun.position.set(0,12,0);scene.add(sun);
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(H*2,H*2),new THREE.MeshLambertMaterial({color:0x1e2a33}));
+floor.rotation.x=-Math.PI/2;scene.add(floor);
+scene.add(new THREE.GridHelper(H*2,38,0x35505f,0x1c2a33));
+const wallM=new THREE.MeshLambertMaterial({color:0x2c3d48});
+[[0,-H,H,.5],[0,H,H,.5],[-H,0,.5,H],[H,0,.5,H]].forEach(([x,z,w,d])=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w*2||1,6,d*2||1),wallM);m.position.set(x,3,z);scene.add(m)});
+const obst=[],solid=[];
+function pylon(x,z,w,d,h){const m=new THREE.Mesh(new THREE.BoxGeometry(w*2,h,d*2),new THREE.MeshLambertMaterial({color:0x3a4f5c}));
+ m.position.set(x,h/2,z);scene.add(m);obst.push({x,z,w,d});solid.push(m);
+ const t=new THREE.Mesh(new THREE.BoxGeometry(w*2+.1,.15,d*2+.1),new THREE.MeshBasicMaterial({color:0xffb347}));t.position.set(x,h-.1,z);scene.add(t)}
+for(let i=0;i<16;i++){const a=i*2.4,r=9+(i*5.3)%26;pylon(Math.cos(a)*r,Math.sin(a)*r,1+(i%3)*.6,1+((i+1)%3)*.6,2.5+(i%4))}
+// gun
+const gun=new THREE.Group();
+gun.add(Object.assign(new THREE.Mesh(new THREE.BoxGeometry(.12,.14,.6),new THREE.MeshLambertMaterial({color:0x4a5a64})),{}));
+const flash=new THREE.Mesh(new THREE.SphereGeometry(.09),new THREE.MeshBasicMaterial({color:0xffd27a}));flash.position.z=-.38;flash.visible=false;gun.add(flash);
+gun.position.set(.28,-.26,-.55);camera.add(gun);
+// entities
+let enemies=[],shots=[],packs=[],tracers=[];
+function spawn(type){
+ const boss=type==="boss",g=new THREE.Group(),col=boss?0xff5a5f:type==="gun"?0x9b7bff:0xffb347;
+ const body=new THREE.Mesh(new THREE.BoxGeometry(.9,1.5,.9),new THREE.MeshLambertMaterial({color:boss?0x5a2230:0x2a3640}));body.position.y=.9;
+ const eye=new THREE.Mesh(new THREE.BoxGeometry(.6,.18,.1),new THREE.MeshBasicMaterial({color:col}));eye.position.set(0,1.3,.46);
+ g.add(body,eye);if(boss)g.scale.setScalar(2.6);
+ let x,z,t=0;do{const a=Math.random()*6.283,r=22+Math.random()*10;x=camera.position.x+Math.cos(a)*r;z=camera.position.z+Math.sin(a)*r;t++}while((Math.abs(x)>H-2||Math.abs(z)>H-2||hit(x,z,1))&&t<30);
+ g.position.set(Math.max(-H+2,Math.min(H-2,x)),0,Math.max(-H+2,Math.min(H-2,z)));
+ const e={g,type,hp:boss?40:type==="gun"?2:1,spd:boss?2.2:type==="gun"?2.6:4.2,cd:2,boss};
+ g.traverse(o=>{if(o.isMesh)o.userData.e=e});scene.add(g);enemies.push(e);spawned++}
+function hit(x,z,r){if(Math.abs(x)>H-1||Math.abs(z)>H-1)return true;for(const o of obst)if(Math.abs(x-o.x)<o.w+r&&Math.abs(z-o.z)<o.d+r)return true;return false}
+function msg(t,ms=2200){$("msg").textContent=t;clearTimeout(msg.k);msg.k=setTimeout(()=>$("msg").textContent="",ms)}
+function hud(){const c=CH[ci];$("hpfill").style.width=Math.max(0,hp)+"%";$("ammo").textContent=reloading>0?"Reloading":ammo+" / 12";
+ $("obj").innerHTML=c.t+"<small>"+c.obj+(c.boss?"":": "+kills+"/"+c.total)+"</small>"}
+function hurt(d){hp-=d;$("hurt").style.opacity=.9;setTimeout(()=>$("hurt").style.opacity=0,120);if(hp<=0)lose()}
+function clearAll(){enemies.forEach(e=>scene.remove(e.g));shots.forEach(s=>scene.remove(s.m));packs.forEach(p=>scene.remove(p));enemies=[];shots=[];packs=[]}
+function card(t,s,x,b,fn){state="card";document.exitPointerLock&&document.exitPointerLock();$("ct").textContent=t;$("cs").textContent=s;$("cx").textContent=x;
+ $("ck").textContent=b==="Begin"||b==="Retry chapter"?"WASD move · Mouse aim · Click shoot · R reload":"";$("cb").textContent=b;$("cb").onclick=fn;$("card").style.display="flex"}
+function begin(){clearAll();kills=0;spawned=0;hp=100;ammo=12;reloading=0;bossTimer=0;camera.position.set(0,1.7,0);yaw=pitch=0;
+ $("card").style.display="none";state="play";$("c").requestPointerLock();if(CH[ci].boss)spawn("boss");hud()}
+function showIntro(){const c=CH[ci];card(c.t,c.s,c.intro,"Begin",begin)}
+function win(){state="card";if(ci<CH.length-1){card("Chapter cleared",CH[ci].s,CH[ci].win,"Next chapter",()=>{ci++;showIntro()})}
+ else card("Mission complete","Kestrel Station is safe",CH[ci].win,"Play again",()=>{ci=0;showIntro()})}
+function lose(){state="card";card("Signal lost","You went down",CH[ci].t+" is not over. Ren gets up again.","Retry chapter",begin)}
+function kill(e){scene.remove(e.g);enemies.splice(enemies.indexOf(e),1);kills++;
+ if(Math.random()<.3||e.boss){const p=new THREE.Mesh(new THREE.BoxGeometry(.4,.4,.4),new THREE.MeshBasicMaterial({color:0x4de8a0}));p.position.set(e.g.position.x,.5,e.g.position.z);scene.add(p);packs.push(p)}
+ if(kills>=CH[ci].total){setTimeout(win,600);state="end"}hud()}
+function shoot(){if(state!=="play"||fireCd>0||reloading>0)return;if(ammo<=0){reloading=1.3;return}
+ ammo--;fireCd=.16;flash.visible=true;gun.position.z=-.48;setTimeout(()=>flash.visible=false,50);
+ const rc=new THREE.Raycaster();rc.setFromCamera({x:0,y:0},camera);
+ const tg=solid.concat(enemies.flatMap(e=>e.g.children));const h=rc.intersectObjects(tg,false)[0];
+ const end=h?h.point:rc.ray.at(60,new THREE.Vector3());
+ const ln=new THREE.Line(new THREE.BufferGeometry().setFromPoints([gun.getWorldPosition(new THREE.Vector3()),end]),new THREE.LineBasicMaterial({color:0xffd27a}));scene.add(ln);tracers.push([ln,.06]);
+ if(h&&h.object.userData.e){const e=h.object.userData.e;e.hp--;e.g.position.x+=0;if(e.hp<=0)kill(e);else if(e.boss)msg("Warden: "+e.hp+"/40",800)}
+ if(ammo<=0)reloading=1.3;hud()}
+addEventListener("mousedown",()=>{if(state==="play"&&document.pointerLockElement)shoot()});
+addEventListener("mousemove",e=>{if(state!=="play"||!document.pointerLockElement)return;yaw-=e.movementX*.0022;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*.0022))});
+addEventListener("keydown",e=>{keys[e.code]=1;if(e.code==="KeyR"&&state==="play"&&reloading<=0&&ammo<12)reloading=1.3});
+addEventListener("keyup",e=>keys[e.code]=0);
+document.addEventListener("pointerlockchange",()=>{if(!document.pointerLockElement&&state==="play"){state="card";card("Paused",CH[ci].t,"Click resume to keep fighting.","Resume",()=>{$("card").style.display="none";state="play";$("c").requestPointerLock()})}});
+const clock=new THREE.Clock();
+function tick(){requestAnimationFrame(tick);const dt=Math.min(clock.getDelta(),.05);
+ if(state==="play"||state==="end"){
+  fireCd-=dt;gun.position.z+=(-.55-gun.position.z)*10*dt;
+  if(reloading>0){reloading-=dt;if(reloading<=0){ammo=12;hud()}}
+  if(state==="play"){
+   const f=(keys.KeyW?1:0)-(keys.KeyS?1:0),s=(keys.KeyD?1:0)-(keys.KeyA?1:0),sp=(keys.ShiftLeft?9:6)*dt;
+   let dx=(-Math.sin(yaw)*f+Math.cos(yaw)*s),dz=(-Math.cos(yaw)*f-Math.sin(yaw)*s);const l=Math.hypot(dx,dz)||1;dx=dx/l*sp*(f||s?1:0);dz=dz/l*sp*(f||s?1:0);
+   const p=camera.position;if(!hit(p.x+dx,p.z,.5))p.x+=dx;if(!hit(p.x,p.z+dz,.5))p.z+=dz;
+   camera.rotation.set(pitch,yaw,0,"YXZ");
+   const c=CH[ci];
+   if(!c.boss){const al=enemies.length;if(spawned<c.total&&al<c.alive&&Math.random()<dt*1.2)spawn(Math.random()<c.gun?"gun":"drone")}
+   else{bossTimer+=dt;if(bossTimer>6){bossTimer=0;if(enemies.length<c.alive+1){spawn("drone");spawned--}}}
+  }
+  for(const e of enemies.slice()){const g=e.g,p=camera.position,dx=p.x-g.position.x,dz=p.z-g.position.z,d=Math.hypot(dx,dz);
+   g.rotation.y=Math.atan2(dx,dz);
+   const want=e.type==="drone"||e.boss?(e.boss?7:1.6):9;
+   if(state==="play"&&d>want){const mx=dx/d*e.spd*dt,mz=dz/d*e.spd*dt;if(!hit(g.position.x+mx,g.position.z,.6))g.position.x+=mx;else if(!hit(g.position.x,g.position.z+mz,.6))g.position.z+=mz*1.5;if(!hit(g.position.x,g.position.z+mz,.6))g.position.z+=mz}
+   e.cd-=dt;
+   if(state==="play"&&e.cd<=0){
+    if(e.type==="drone"&&d<2){hurt(8);e.cd=.9}
+    else if(e.type==="gun"&&d<30){e.cd=2.2;fire(g,p,0)}
+    else if(e.boss){e.cd=1.8;fire(g,p,0);fire(g,p,.25);fire(g,p,-.25)}
+   }}
+  for(const s of shots.slice()){s.m.position.addScaledVector(s.v,dt);s.life-=dt;
+   if(state==="play"&&s.m.position.distanceTo(camera.position)<.8){hurt(s.dmg);s.life=0}
+   if(s.life<=0){scene.remove(s.m);shots.splice(shots.indexOf(s),1)}}
+  for(const k of packs.slice())if(state==="play"&&Math.hypot(k.position.x-camera.position.x,k.position.z-camera.position.z)<1.4){hp=Math.min(100,hp+25);scene.remove(k);packs.splice(packs.indexOf(k),1);msg("+25 integrity",900);hud()}
+  packs.forEach(k=>k.rotation.y+=dt*2);
+ }
+ for(const t of tracers.slice()){t[1]-=dt;if(t[1]<=0){scene.remove(t[0]);tracers.splice(tracers.indexOf(t),1)}}
+ renderer.render(scene,camera)}
+function fire(g,p,off){const m=new THREE.Mesh(new THREE.SphereGeometry(.2),new THREE.MeshBasicMaterial({color:0xff5a5f}));
+ m.position.set(g.position.x,1.3*(g.scale.y),g.position.z);
+ const v=new THREE.Vector3(p.x-m.position.x,p.y-.2-m.position.y,p.z-m.position.z).normalize();
+ v.applyAxisAngle(new THREE.Vector3(0,1,0),off);scene.add(m);shots.push({m,v:v.multiplyScalar(14),life:4,dmg:g.scale.y>2?10:6})}
+showIntro();tick();
+</script>
+</body>
+</html>
